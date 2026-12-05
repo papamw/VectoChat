@@ -155,6 +155,24 @@ ollama pull gemma3          # Gemma 3
 
 ## Démarrage
 
+### Windows — double-clic
+
+Après l’installation des dépendances dans `venv` et `npm run build` dans `frontend`,
+double-cliquez sur **`Demarrer-VectoChat.cmd`**. Gardez la fenêtre ouverte.
+L’interface et l’API sont servies ensemble sur **http://127.0.0.1:8765/**.
+Après une modification du backend, arrêtez le lanceur avec Ctrl+C et relancez-le.
+Après une modification du frontend, refaites `npm run build` puis actualisez le navigateur.
+
+### Choisir un modèle Ollama installé
+
+Lancez Ollama sur la machine qui exécute le backend VectoChat. Ouvrez le menu
+**Choisir un modèle** en haut du chat : les modèles installés sont regroupés sous
+**Ollama (local)**. Cliquez sur celui à utiliser. Le choix est mémorisé dans ce navigateur.
+La liste est actualisée à chaque ouverture du menu ; le bouton **Actualiser les modèles**
+permet aussi de détecter une installation ou suppression sans recharger la page.
+Le menu distingue Ollama inaccessible et Ollama connecté sans modèle installé.
+L’adresse du serveur reste configurable dans **Paramètres & clés API**.
+
 ### macOS — double-clic
 
 Double-cliquez sur **`start.command`** à la racine du projet.

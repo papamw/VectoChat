@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import {
   Send, Plus, MessageSquare, Database, Sparkles,
-  ChevronDown, Bot, User, BookOpen, Loader2, Trash2, Settings, FileJson, Layers
+  ChevronDown, Bot, User, BookOpen, Loader2, Trash2, Settings, FileJson, Layers, RefreshCw, Check
 } from 'lucide-react'
 import * as api from '../api/client'
 import SettingsModal from '../components/SettingsModal'
@@ -15,6 +15,10 @@ export default function ChatView({ onNavigateToVectorDB, refreshKey }) {
   const [activeId, setActiveId]           = useState(conversations[0].id)
   const [input, setInput]                 = useState('')
   const [models, setModels]               = useState([])
+  const [modelsLoading, setModelsLoading] = useState(false)
+  const [modelsError, setModelsError]     = useState('')
+  const [ollamaStatus, setOllamaStatus]   = useState(null)
+  const modelsRequestRef = useRef(false)
   const [selectedModel, setSelectedModel] = useState(null)
   const [selectedDomain, setSelectedDomain] = useState(null)
   const [domains, setDomains]             = useState([])
@@ -28,12 +32,35 @@ export default function ChatView({ onNavigateToVectorDB, refreshKey }) {
   const activeConv = conversations.find(c => c.id === activeId)
 
   const fetchModels = async () => {
+    if (modelsRequestRef.current) return
+    modelsRequestRef.current = true
+    setModelsLoading(true)
+    setModelsError('')
     try {
       const res = await api.getModels()
-      setModels(res.data)
-      if (res.data.length > 0 && !selectedModel) setSelectedModel(res.data[0])
-    } catch { /* backend not running */ }
+      const available = res.data.models
+      setModels(available)
+      setOllamaStatus(res.data.ollama)
+      setSelectedModel(previous => {
+        let preferred = previous
+        if (!preferred) {
+          try { preferred = JSON.parse(localStorage.getItem('vectochat_model')) } catch { /* storage unavailable */ }
+        }
+        return available.find(m => m.id === preferred?.id && m.provider === preferred?.provider) || available[0] || null
+      })
+    } catch {
+      setModelsError('Impossible de charger les modèles. Vérifiez que VectoChat est démarré, puis actualisez.')
+    } finally {
+      modelsRequestRef.current = false
+      setModelsLoading(false)
+    }
   }
+
+  useEffect(() => {
+    if (selectedModel) {
+      try { localStorage.setItem('vectochat_model', JSON.stringify(selectedModel)) } catch { /* storage unavailable */ }
+    }
+  }, [selectedModel])
 
   const fetchDomains = () => {
     api.getDomains().then(res => {
@@ -126,6 +153,7 @@ export default function ChatView({ onNavigateToVectorDB, refreshKey }) {
       fd.append('domain', selectedDomain.name)
       fd.append('query', text)
       fd.append('model_id', selectedModel.id)
+      fd.append('provider', selectedModel.provider)
       fd.append('history', JSON.stringify(history))
 
       const resp = await fetch('/api/chat', {
@@ -270,21 +298,32 @@ export default function ChatView({ onNavigateToVectorDB, refreshKey }) {
           {/* Model selector */}
           <div className="relative">
             <button
-              onClick={() => { setModelOpen(o => !o); setDomainOpen(false) }}
+              onClick={() => { if (!modelOpen) fetchModels(); setModelOpen(o => !o); setDomainOpen(false) }}
+              aria-label="Choisir un modèle IA"
+              aria-expanded={modelOpen}
               className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/12 text-sm transition-colors"
             >
               <Bot size={14} className="text-violet-400" />
               <span className="text-white/90">
-                {selectedModel ? selectedModel.name : models.length === 0 ? 'Aucun modèle' : 'Choisir…'}
+                {selectedModel ? selectedModel.name : modelsLoading ? 'Recherche des modèles…' : 'Choisir un modèle'}
               </span>
               <ChevronDown size={13} className="text-white/40" />
             </button>
             {modelOpen && (
               <div className="absolute top-full mt-1 left-0 z-50 w-64 bg-[#2a2a2a] border border-white/12 rounded-xl shadow-2xl overflow-hidden">
+                <div className="px-3 py-2 border-b border-white/8">
+                  <button onClick={fetchModels} disabled={modelsLoading} className="flex items-center gap-2 text-xs text-white/70 disabled:opacity-50">
+                    <RefreshCw size={13} className={modelsLoading ? 'animate-spin' : ''} />
+                    {modelsLoading ? 'Recherche en cours…' : 'Actualiser les modèles'}
+                  </button>
+                  <p role="status" className="mt-2 text-xs text-white/60">
+                    {modelsError || ollamaStatus?.message}
+                  </p>
+                </div>
+                <div className="max-h-72 overflow-y-auto">
                 {models.length === 0 ? (
                   <div className="px-4 py-4 text-sm text-white/40 text-center">
-                    <p>Aucun modèle disponible.</p>
-                    <p className="mt-1 text-xs">Configurez une clé API ou démarrez Ollama.</p>
+                    <p>{modelsLoading ? 'Chargement des modèles…' : 'Aucun modèle disponible.'}</p>
                   </div>
                 ) : (
                   Object.entries(modelsByProvider).map(([provider, ms]) => (
@@ -292,25 +331,27 @@ export default function ChatView({ onNavigateToVectorDB, refreshKey }) {
                       <p className="px-3 pt-2.5 pb-1 text-xs text-white/30 font-medium uppercase tracking-wider">{provider}</p>
                       {ms.map(m => (
                         <button
-                          key={m.id}
+                          key={`${m.provider}:${m.id}`}
                           onClick={() => { setSelectedModel(m); setModelOpen(false) }}
                           className={`w-full text-left px-3 py-2 text-sm hover:bg-white/8 transition-colors ${
-                            selectedModel?.id === m.id ? 'text-violet-400' : 'text-white/80'
+                            selectedModel?.id === m.id && selectedModel?.provider === m.provider ? 'text-violet-400' : 'text-white/80'
                           }`}
                         >
                           {m.name}
+                          {selectedModel?.id === m.id && selectedModel?.provider === m.provider && <Check size={13} className="inline ml-2" />}
                         </button>
                       ))}
                     </div>
                   ))
                 )}
+                </div>
                 <div className="border-t border-white/8 mt-1">
                   <button
                     onClick={() => { setModelOpen(false); setShowSettings(true) }}
                     className="w-full text-left px-3 py-2.5 text-xs text-white/40 hover:text-white/70 hover:bg-white/6 transition-colors flex items-center gap-2"
                   >
                     <Settings size={12} />
-                    Configurer les clés API
+                    Paramètres Ollama et clés API
                   </button>
                 </div>
               </div>

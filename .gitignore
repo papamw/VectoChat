@@ -15,6 +15,7 @@ BV/
 chroma_db/
 data/
 vector_db/
+models-cache/
 
 # Node
 frontend/node_modules/

@@ -396,17 +396,22 @@ def update_config(
 # ── Models endpoint ────────────────────────────────────────────────────────────
 
 @app.get("/models")
-async def list_models():
+async def list_models(include_status: bool = False):
     cfg = load_config()
     models = []
+    ollama = {"status": "unavailable", "message": "Ollama est inaccessible. Démarrez Ollama sur la machine qui exécute VectoChat, puis actualisez."}
 
     try:
-        async with httpx.AsyncClient(timeout=3) as client:
-            resp = await client.get(f"{cfg.get('ollama_url', 'http://localhost:11434')}/api/tags")
-            if resp.status_code == 200:
-                for m in resp.json().get("models", []):
-                    models.append({"id": m["name"], "name": m["name"], "provider": "Ollama (local)"})
-    except Exception:
+        async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+            url = cfg.get('ollama_url', 'http://localhost:11434').strip().rstrip('/')
+            resp = await client.get(f"{url}/api/tags")
+            resp.raise_for_status()
+            for m in resp.json().get("models", []):
+                models.append({"id": m["name"], "name": m["name"], "provider": "Ollama (local)"})
+            ollama = {"status": "connected" if models else "empty", "message":
+                      f"Ollama connecté · {len(models)} modèle(s) installé(s)." if models else
+                      "Ollama est connecté, mais aucun modèle n’est installé. Installez un modèle dans Ollama, puis actualisez."}
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
         pass
 
     if cfg.get("anthropic_api_key"):
@@ -425,7 +430,7 @@ async def list_models():
         ]:
             models.append({**m, "provider": "OpenAI"})
 
-    return models
+    return {"models": models, "ollama": ollama} if include_status else models
 
 
 # ── Chat (RAG) endpoint ────────────────────────────────────────────────────────
@@ -446,8 +451,11 @@ async def chat(
     query: str     = Form(...),
     model_id: str  = Form(...),
     history: str   = Form("[]"),
+    provider: str  = Form(""),
 ):
     cfg = load_config()
+    if provider not in ("", "Ollama (local)", "Anthropic", "OpenAI"):
+        raise HTTPException(400, "Fournisseur de modèle inconnu")
 
     # 1. Vector search — préfère ChromaDB, fallback JSON
     if collection_exists(domain):
@@ -490,13 +498,13 @@ async def chat(
         try:
             from llm import stream_anthropic, stream_openai, stream_ollama
 
-            if model_id.startswith("claude"):
+            if provider == "Anthropic" or (not provider and model_id.startswith("claude")):
                 key = cfg.get("anthropic_api_key", "")
                 if not key:
                     raise ValueError("Clé API Anthropic non configurée")
                 gen = stream_anthropic(model_id, messages, key, system_prompt)
 
-            elif model_id.startswith("gpt"):
+            elif provider == "OpenAI" or (not provider and model_id.startswith("gpt")):
                 key = cfg.get("openai_api_key", "")
                 if not key:
                     raise ValueError("Clé API OpenAI non configurée")

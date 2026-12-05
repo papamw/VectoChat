@@ -40,7 +40,7 @@ export const updateVectorDB = (domain) => {
 
 export const getVectorDB = (domain) => api.get(`/vector-db/${domain}`)
 
-export const getModels = () => api.get('/models')
+export const getModels = () => api.get('/models', { params: { include_status: true }, timeout: 15_000 })
 
 export const getConfig = () => api.get('/config')
 

@@ -13,10 +13,10 @@ async def stream_ollama(
     messages: list[dict],
     ollama_url: str = "http://localhost:11434",
 ) -> AsyncGenerator[str, None]:
-    async with httpx.AsyncClient(timeout=120) as client:
+    async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
         async with client.stream(
             "POST",
-            f"{ollama_url}/api/chat",
+            f"{ollama_url.strip().rstrip('/')}/api/chat",
             json={"model": model, "messages": messages, "stream": True},
         ) as resp:
             resp.raise_for_status()
