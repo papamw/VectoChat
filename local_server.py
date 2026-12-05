@@ -3,12 +3,16 @@ import os
 import sys
 import threading
 import webbrowser
+import logging
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "backend"))
 os.environ.setdefault("HF_HOME", str(ROOT / "models-cache"))
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
+(ROOT / 'logs').mkdir(exist_ok=True)
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s',
+                    handlers=[logging.FileHandler(ROOT / 'logs' / 'application.log', encoding='utf-8'), logging.StreamHandler()])
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles

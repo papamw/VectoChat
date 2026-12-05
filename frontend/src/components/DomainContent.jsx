@@ -93,7 +93,9 @@ export default function DomainContent({ domain, onRefresh, onNotify }) {
       }
       await onRefresh()          // ← attendu avant de fermer le modal
     } catch (e) {
-      onNotify(e.response?.data?.detail || 'Erreur génération', 'error')
+      const detail = e.response?.data?.detail || 'La connexion au serveur a été interrompue. Vérifiez la console VectoChat avant de relancer : le traitement peut encore être en cours.'
+      setGenResult({ chunks: 0, message: detail })
+      onNotify(detail, 'error')
     } finally {
       setVectorizing(false)
       setShowGenFormat(false)

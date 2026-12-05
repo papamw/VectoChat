@@ -29,7 +29,8 @@ export const generateVectorDB = (domain, dbFormat = 'chroma') => {
   const form = new FormData()
   form.append('domain', domain)
   form.append('db_format', dbFormat)
-  return api.post('/generate-vector-db', form)
+  // Large scanned books can take much longer than two minutes to OCR.
+  return api.post('/generate-vector-db', form, { timeout: 0 })
 }
 
 export const updateVectorDB = (domain) => {

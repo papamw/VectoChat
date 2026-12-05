@@ -16,6 +16,7 @@ chroma_db/
 data/
 vector_db/
 models-cache/
+tools/
 
 # Node
 frontend/node_modules/

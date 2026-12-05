@@ -1,6 +1,10 @@
 import json
 import re
 import shutil
+import logging
+import os
+from threading import Lock
+from uuid import uuid4
 from pathlib import Path
 
 import httpx
@@ -9,6 +13,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 app = FastAPI(title="Vector DB Generator")
+logger = logging.getLogger(__name__)
+generation_lock = Lock()
 
 app.add_middleware(
     CORSMiddleware,
@@ -78,10 +84,10 @@ def get_chroma_client():
 def get_embedding_fn():
     global _embedding_fn
     if _embedding_fn is None:
-        from chromadb.utils import embedding_functions
-        _embedding_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
-            model_name=EMBED_MODEL
-        )
+        class LocalEmbeddings:
+            def __call__(self, input):
+                return get_sentence_transformer().encode(list(input), show_progress_bar=False).tolist()
+        _embedding_fn = LocalEmbeddings()
     return _embedding_fn
 
 
@@ -90,7 +96,15 @@ def get_sentence_transformer():
     global _sentence_transformer
     if _sentence_transformer is None:
         from sentence_transformers import SentenceTransformer
-        _sentence_transformer = SentenceTransformer(EMBED_MODEL)
+        try:
+            from huggingface_hub import snapshot_download
+            cached = snapshot_download('sentence-transformers/' + EMBED_MODEL, local_files_only=True)
+            _sentence_transformer = SentenceTransformer(cached)
+        except Exception:
+            try:
+                _sentence_transformer = SentenceTransformer(EMBED_MODEL)
+            except Exception as exc:
+                raise RuntimeError('Impossible de charger le modèle d’embeddings. Le premier démarrage nécessite un téléchargement depuis Hugging Face. Vérifiez la connexion Internet et réessayez. Détails : ' + str(exc)) from exc
     return _sentence_transformer
 
 
@@ -177,93 +191,23 @@ def search_json_db(domain: str, query: str, top_k: int = 5) -> list[dict]:
 
 # ── OCR helpers ────────────────────────────────────────────────────────────────
 
-def _ocr_image_file(file_path: Path) -> str:
-    """Extrait le texte d'une image via Tesseract OCR."""
-    import pytesseract
-    from PIL import Image
-    img = Image.open(str(file_path))
-    # Convertir en RGB si nécessaire (ex: PNG RGBA)
-    if img.mode not in ("RGB", "L"):
-        img = img.convert("RGB")
-    return pytesseract.image_to_string(img, lang=OCR_LANG)
-
-
-def _ocr_pdf(file_path: Path) -> str:
-    """OCR sur un PDF scanné : chaque page → image → Tesseract."""
-    from pdf2image import convert_from_path
-    import pytesseract
-    pages = convert_from_path(str(file_path), dpi=200)
-    texts = []
-    for page_img in pages:
-        texts.append(pytesseract.image_to_string(page_img, lang=OCR_LANG))
-    return "\n\n".join(t for t in texts if t.strip())
-
-
-# ── Text helpers ───────────────────────────────────────────────────────────────
-
 def extract_text(file_path: Path) -> str:
-    suffix = file_path.suffix.lower()
-    try:
-        if suffix in (".txt", ".md"):
-            return file_path.read_text(encoding="utf-8", errors="ignore")
-
-        elif suffix == ".pdf":
-            import pypdf
-            reader = pypdf.PdfReader(str(file_path))
-            text = "\n".join(page.extract_text() or "" for page in reader.pages)
-            if not text.strip():
-                # PDF scanné → OCR automatique
-                print(f"[OCR] PDF texte vide, lancement OCR sur {file_path.name}")
-                text = _ocr_pdf(file_path)
-            return text
-
-        elif suffix == ".docx":
-            from docx import Document
-            doc = Document(str(file_path))
-            return "\n".join(para.text for para in doc.paragraphs)
-
-        elif suffix in IMAGE_EXTENSIONS:
-            return _ocr_image_file(file_path)
-
-    except Exception as e:
-        print(f"Error extracting {file_path}: {e}")
-    return ""
+    return _file_info(file_path)['text']
 
 
 def chunk_text(text: str, max_words: int = 300, overlap_words: int = 30) -> list[str]:
-    paragraphs = [p.strip() for p in re.split(r"\n{2,}", text) if p.strip()]
-    if not paragraphs:
-        paragraphs = [p.strip() for p in text.split("\n") if p.strip()]
-
-    chunks: list[str] = []
-    buffer: list[str] = []
-
-    def flush():
-        if buffer:
-            chunks.append(" ".join(buffer))
-
-    for para in paragraphs:
-        words = para.split()
-        if not words:
-            continue
-        if len(words) > max_words:
-            flush()
-            buffer = buffer[-overlap_words:] if overlap_words else []
-            for sent in re.split(r"(?<=[.!?…])\s+", para):
-                sw = sent.split()
-                if len(buffer) + len(sw) > max_words:
-                    flush()
-                    buffer = buffer[-overlap_words:] if overlap_words else []
-                buffer.extend(sw)
-        elif len(buffer) + len(words) > max_words:
-            flush()
-            buffer = buffer[-overlap_words:] if overlap_words else []
-            buffer.extend(words)
-        else:
-            buffer.extend(words)
-
-    flush()
-    return [c for c in chunks if c.strip()]
+    if max_words <= 0 or not 0 <= overlap_words < max_words:
+        raise ValueError('Le chevauchement doit être inférieur à la taille des fragments.')
+    # OCR often produces very long paragraphs without sentence punctuation.
+    words = text.split()
+    chunks = []
+    start = 0
+    while start < len(words):
+        chunks.append(' '.join(words[start:start + max_words]))
+        if start + max_words >= len(words):
+            break
+        start += max_words - overlap_words
+    return chunks
 
 
 def add_chunks_to_collection(col, chunks, source, domain, id_offset=0):
@@ -285,82 +229,90 @@ def _file_info(file_path: Path) -> dict:
     text = ""
     try:
         if suffix == ".pdf":
-            import pypdf
-            reader = pypdf.PdfReader(str(file_path))
-            text = "\n".join(page.extract_text() or "" for page in reader.pages)
-            if not text.strip():
-                print(f"[OCR] PDF scanné détecté : {file_path.name}")
-                text = _ocr_pdf(file_path)
-                ocr_used = True
+            from document_text import pdf_text
+            return pdf_text(file_path)
+        elif suffix in IMAGE_EXTENSIONS:
+            from document_text import image_text
+            text = image_text(file_path)
+        elif suffix == '.docx':
+            from docx import Document
+            doc = Document(str(file_path))
+            text = '\n'.join([p.text for p in doc.paragraphs] +
+                             [cell.text for table in doc.tables for row in table.rows for cell in row.cells])
         else:
-            text = extract_text(file_path)
+            text = file_path.read_text(encoding='utf-8', errors='replace')
     except Exception as e:
-        print(f"Error extracting {file_path}: {e}")
+        raise RuntimeError(f"Lecture impossible de {file_path.name} : {e}") from e
     return {"text": text, "ocr": ocr_used}
 
 
-def _do_generate_chroma(domain: str, files: list[Path]) -> tuple[int, list[dict]]:
-    """Génère (ou recrée) la base ChromaDB. Retourne (total_chunks, per_file_stats)."""
-    if collection_exists(domain):
-        get_chroma_client().delete_collection(name=collection_name(domain))
-    col = get_or_create_collection(domain)
-    total = 0
-    stats = []
-    for file_path in sorted(files):
-        info = _file_info(file_path)
-        text = info["text"]
-        if not text.strip():
-            stats.append({"file": file_path.name, "chunks": 0, "ocr": info["ocr"],
-                          "warning": "texte vide ou illisible"})
-            continue
-        chunks = chunk_text(text)
-        add_chunks_to_collection(col, chunks, file_path.name, domain, total)
-        total += len(chunks)
-        stats.append({"file": file_path.name, "chunks": len(chunks), "ocr": info["ocr"]})
-    return total, stats
-
-
-def _do_generate_json(domain: str, files: list[Path]) -> tuple[int, list[dict]]:
-    """Génère la base JSON avec embeddings. Retourne (total_chunks, per_file_stats)."""
-    model = get_sentence_transformer()
-    all_chunks = []
-    total = 0
-    stats = []
-
-    for file_path in sorted(files):
-        info = _file_info(file_path)
-        text = info["text"]
-        if not text.strip():
-            stats.append({"file": file_path.name, "chunks": 0, "ocr": info["ocr"],
-                          "warning": "texte vide ou illisible"})
-            continue
-        chunks = chunk_text(text)
+def _prepare_generation(files):
+    records, stats = [], []
+    for path in sorted(files):
+        info = _file_info(path)
+        chunks = chunk_text(info['text'])
+        stat = {'file': path.name, 'chunks': len(chunks), 'ocr': info['ocr']}
         if not chunks:
-            stats.append({"file": file_path.name, "chunks": 0, "ocr": info["ocr"],
-                          "warning": "aucun chunk généré"})
-            continue
-        embeddings = model.encode(chunks, show_progress_bar=False)
-        for i, (chunk, emb) in enumerate(zip(chunks, embeddings)):
-            all_chunks.append({
-                "id": f"{file_path.name}::{total + i}",
-                "text": chunk,
-                "source": file_path.name,
-                "chunk_idx": total + i,
-                "embedding": emb.tolist(),
-            })
-        total += len(chunks)
-        stats.append({"file": file_path.name, "chunks": len(chunks), "ocr": info["ocr"]})
+            stat['warning'] = 'texte vide ou illisible'
+        stats.append(stat)
+        for index, text in enumerate(chunks):
+            records.append({'id': f'{path.name}::{index}', 'text': text,
+                            'source': path.name, 'chunk_idx': index})
+    if not records:
+        raise ValueError('Aucun texte exploitable trouvé. La base existante est conservée.')
+    model = get_sentence_transformer()
+    embeddings = model.encode([r['text'] for r in records], batch_size=32, show_progress_bar=False)
+    for record, embedding in zip(records, embeddings):
+        record['embedding'] = embedding.tolist()
+    return records, stats
 
-    payload = {
-        "domain": domain,
-        "model": EMBED_MODEL,
-        "total_chunks": len(all_chunks),
-        "chunks": all_chunks,
-    }
-    with open(json_db_path(domain), "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False)
 
-    return len(all_chunks), stats
+def _publish_chroma(domain, records):
+    client = get_chroma_client()
+    target = collection_name(domain)
+    staging = 'build_' + uuid4().hex
+    backup = 'backup_' + uuid4().hex
+    col = client.create_collection(staging, metadata={'hnsw:space': 'cosine', 'model': EMBED_MODEL, 'domain': domain})
+    previous = None
+    try:
+        batch_size = min(128, client.get_max_batch_size())
+        for start in range(0, len(records), batch_size):
+            batch = records[start:start + batch_size]
+            col.add(ids=[r['id'] for r in batch], documents=[r['text'] for r in batch],
+                    embeddings=[r['embedding'] for r in batch],
+                    metadatas=[{'source': r['source'], 'domaine': domain, 'chunk_idx': r['chunk_idx']} for r in batch])
+        if target in client.list_collections():
+            previous = client.get_collection(target)
+            previous.modify(name=backup)
+        try:
+            col.modify(name=target)
+        except Exception:
+            if previous is not None:
+                previous.modify(name=target)
+            raise
+    except Exception:
+        if staging in client.list_collections():
+            client.delete_collection(staging)
+        raise
+    if previous is not None:
+        client.delete_collection(backup)
+
+
+def _publish_json(domain, records):
+    path = json_db_path(domain)
+    temporary = path.with_suffix('.' + uuid4().hex + '.tmp')
+    try:
+        with temporary.open('w', encoding='utf-8') as handle:
+            json.dump({'domain': domain, 'model': EMBED_MODEL, 'total_chunks': len(records), 'chunks': records}, handle, ensure_ascii=False)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _do_generate_chroma(domain: str, files: list[Path]) -> tuple[int, list[dict]]:
+    records, stats = _prepare_generation(files)
+    _publish_chroma(domain, records)
+    return len(records), stats
 
 
 # ── Config endpoints ───────────────────────────────────────────────────────────
@@ -646,17 +598,23 @@ def generate_vector_db(
     if db_format not in ("chroma", "json", "both"):
         raise HTTPException(400, "Format invalide. Valeurs acceptées : chroma, json, both")
 
-    chroma_chunks, chroma_stats = 0, []
-    json_chunks,   json_stats   = 0, []
-
-    if db_format in ("chroma", "both"):
-        chroma_chunks, chroma_stats = _do_generate_chroma(domain, files)
-
-    if db_format in ("json", "both"):
-        json_chunks, json_stats = _do_generate_json(domain, files)
-
-    total     = chroma_chunks or json_chunks
-    all_stats = chroma_stats or json_stats
+    if not generation_lock.acquire(blocking=False):
+        raise HTTPException(409, 'Une génération est déjà en cours. Patientez avant de réessayer.')
+    try:
+        records, all_stats = _prepare_generation(files)
+        chroma_chunks, json_chunks = 0, 0
+        if db_format in ('chroma', 'both'):
+            _publish_chroma(domain, records)
+            chroma_chunks = len(records)
+        if db_format in ('json', 'both'):
+            _publish_json(domain, records)
+            json_chunks = len(records)
+        total = len(records)
+    except Exception as exc:
+        logger.exception('Échec de génération pour %s', domain)
+        raise HTTPException(400, detail=f'Génération interrompue : {exc}') from exc
+    finally:
+        generation_lock.release()
     warnings  = [s for s in all_stats if "warning" in s]
 
     msg_parts = []

@@ -268,6 +268,27 @@ Les dossiers suivants sont créés automatiquement au premier démarrage et **ne
 
 ## Dépannage
 
+**PDF scannés ou mixtes**
+
+Les pages dépourvues de texte sont lues par OCR, même si d'autres pages du PDF
+contiennent déjà du texte. Installez Tesseract avec les langues `fra` et `eng`,
+ainsi que Poppler (`pdftoppm` et `pdfinfo`). Sous Windows, Tesseract est détecté
+dans `C:\Program Files\Tesseract-OCR` ou dans `tools/tesseract` du projet.
+Les variables `TESSERACT_CMD` et `POPPLER_PATH` permettent de préciser des chemins personnalisés.
+Poppler peut aussi être placé dans `tools/poppler/bin` du projet.
+
+Un livre scanné de plusieurs centaines de pages peut demander plusieurs dizaines
+de minutes. Gardez la page ouverte ; la console affiche les pages traitées.
+Le lanceur Windows enregistre également les erreurs dans `logs/application.log`.
+En cas d'erreur, le détail reste affiché dans le gestionnaire de bases.
+L'extraction et les embeddings sont préparés avant le remplacement d'une base.
+
+**Modèle d'embeddings indisponible**
+
+Le premier chargement du modèle `paraphrase-multilingual-MiniLM-L12-v2` nécessite
+un accès à Hugging Face. Les téléchargements incomplets ne suffisent pas.
+Après téléchargement, le cache local est utilisé en priorité.
+
 **Le backend ne démarre pas**
 ```bash
 # Vérifier que le venv est bien créé

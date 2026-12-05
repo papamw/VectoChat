@@ -73,6 +73,7 @@ export default function GenerateFormatModal({ domain, onClose, onGenerate, loadi
                 <button
                   key={f.id}
                   onClick={() => setSelected(f.id)}
+                  disabled={loading}
                   className={`w-full text-left rounded-xl border-2 px-4 py-3 transition-all ${
                     isSelected
                       ? 'border-gray-800 bg-gray-50 shadow-sm'
@@ -117,6 +118,7 @@ export default function GenerateFormatModal({ domain, onClose, onGenerate, loadi
             )}
           </div>
 
+          {loading && <p role="status" className="text-sm text-amber-700">Lecture du document et génération en cours. Un livre scanné peut demander plusieurs dizaines de minutes. Gardez cette page ouverte ; la console indique les pages traitées.</p>}
           <div className="flex justify-end gap-2 pt-1">
             <button onClick={onClose} className="btn-secondary" disabled={loading}>
               Annuler
